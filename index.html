@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GAMA PAINT | Pro Graphics Engine</title>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'], mono: ['JetBrains Mono', 'monospace'] },
+                    colors: { cyber: { bg: '#050505', panel: '#0a0a0c', border: '#1f2937', accent: '#06b6d4', accentHover: '#0891b2', danger: '#e11d48' } }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body { background-color: #050505; color: #e5e7eb; overflow: hidden; user-select: none; }
+        .glass-panel { background: rgba(10, 10, 12, 0.85); backdrop-filter: blur(16px); border: 1px solid rgba(31, 41, 55, 0.8); }
+        
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #050505; }
+        ::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #06b6d4; }
+
+        #workspace { background-image: radial-gradient(#1f2937 1px, transparent 0); background-size: 20px 20px; }
+        
+        #canvas-wrapper {
+            background-image: 
+                linear-gradient(45deg, #ccc 25%, transparent 25%), 
+                linear-gradient(135deg, #ccc 25%, transparent 25%),
+                linear-gradient(45deg, transparent 75%, #ccc 75%),
+                linear-gradient(135deg, transparent 75%, #ccc 75%);
+            background-size: 20px 20px; background-position: 0 0, 10px 0, 10px -10px, 0px 10px;
+            box-shadow: 0 0 50px rgba(6, 182, 212, 0.1);
+            transition: transform 0.1s ease-out; transform-origin: top left;
+        }
+
+        .grid-overlay::after {
+            content: ''; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background-image: linear-gradient(rgba(0,0,0,0.1) 1px, transparent 1px), linear-gradient(90deg, rgba(0,0,0,0.1) 1px, transparent 1px);
+            background-size: 20px 20px; pointer-events: none; z-index: 30;
+        }
+
+        .tool-btn { transition: all 0.2s; }
+        .tool-btn.active { background-color: rgba(6, 182, 212, 0.15); border-color: #06b6d4; color: #22d3ee; box-shadow: inset 0 0 10px rgba(6, 182, 212, 0.2); }
+        .action-btn { transition: all 0.2s; }
+        .action-btn:active { transform: scale(0.95); }
+
+        @keyframes scanline { 0% { transform: translateY(-100%); } 100% { transform: translateY(100%); } }
+        .scanline-fx::after {
+            content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background: linear-gradient(to bottom, transparent, rgba(6, 182, 212, 0.3), transparent);
+            animation: scanline 1.5s linear infinite; pointer-events: none;
+        }
+        .hidden-sys { display: none !important; }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col text-sm antialiased selection:bg-cyber-accent selection:text-black">
+
+    <!-- OVERLAYS -->
+    <div id="sys-loader" class="hidden-sys fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex flex-col items-center justify-center">
+        <div class="relative w-32 h-32 border-2 border-cyber-accent rounded-full flex items-center justify-center overflow-hidden scanline-fx shadow-[0_0_30px_#06b6d4]">
+            <svg class="animate-spin w-12 h-12 text-cyber-accent" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+        </div>
+        <div class="mt-6 font-mono text-cyber-accent text-lg tracking-widest uppercase animate-pulse" id="sys-loader-text">Processando Matriz...</div>
+    </div>
+
+    <!-- WEBCAM MODAL -->
+    <div id="webcam-modal" class="hidden-sys fixed inset-0 z-40 bg-black/90 flex flex-col items-center justify-center">
+        <div class="glass-panel p-4 rounded-lg flex flex-col items-center gap-4">
+            <div class="text-cyber-accent font-mono text-lg border-b border-cyber-border w-full text-center pb-2">WebRTC Stream</div>
+            <video id="webcam-video" autoplay class="w-[640px] h-[480px] bg-black border border-cyber-border rounded transform scale-x-[-1]"></video>
+            <div class="flex gap-4 w-full">
+                <button id="btn-snap" class="flex-1 bg-cyber-accent text-black font-bold py-2 rounded hover:bg-cyber-accentHover">Capturar Matriz</button>
+                <button id="btn-cam-close" class="px-6 border border-cyber-danger text-cyber-danger rounded hover:bg-cyber-danger hover:text-white">Abortar</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container" class="fixed top-16 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <!-- HEADER -->
+    <header class="h-14 glass-panel flex items-center justify-between px-4 z-20 shrink-0 border-b">
+        <div class="flex items-center gap-4">
+            <div class="font-mono font-bold text-xl tracking-tighter text-white flex items-center gap-2">
+                <div class="w-3 h-3 bg-cyber-accent rounded-sm shadow-[0_0_10px_#06b6d4] animate-pulse"></div>
+                GAMA<span class="text-cyber-accent">PAINT</span><span class="text-[10px] text-gray-500 ml-1">v2.0</span>
+            </div>
+            <div class="h-6 w-px bg-cyber-border mx-2"></div>
+            <div class="flex gap-1">
+                <button id="btn-new" class="action-btn px-3 py-1.5 rounded hover:bg-cyber-border text-gray-300 hover:text-white flex gap-2"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg></button>
+                <button id="btn-open" class="action-btn px-3 py-1.5 rounded hover:bg-cyber-border text-gray-300 hover:text-white flex gap-2"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"></path></svg></button>
+                <button id="btn-save" class="action-btn px-3 py-1.5 rounded bg-cyber-accent/20 border border-cyber-accent/50 text-cyber-accent hover:bg-cyber-accent hover:text-black flex gap-2"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg></button>
+                <input type="file" id="file-input" class="hidden" accept="image/*">
+                <div class="h-6 w-px bg-cyber-border mx-2"></div>
+                <button id="btn-cam" class="action-btn px-3 py-1.5 rounded border border-purple-500/50 text-purple-400 hover:bg-purple-500 hover:text-white flex items-center gap-2 text-xs font-mono" title="Capturar da Webcam">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg> WebRTC
+                </button>
+            </div>
+        </div>
+        <div class="flex items-center gap-2">
+            <button id="btn-undo" class="action-btn p-2 rounded hover:bg-cyber-border text-gray-400 hover:text-white disabled:opacity-30" disabled title="Desfazer (Ctrl+Z)"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"></path></svg></button>
+            <button id="btn-redo" class="action-btn p-2 rounded hover:bg-cyber-border text-gray-400 hover:text-white disabled:opacity-30" disabled title="Refazer (Ctrl+Y)"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10h-10a8 8 0 00-8 8v2M21 10l-6 6m6-6l-6-6"></path></svg></button>
+            <button id="btn-clear" class="action-btn px-3 py-1.5 ml-2 rounded border border-cyber-danger/50 text-cyber-danger hover:bg-cyber-danger hover:text-white flex gap-2">Limpar</button>
+        </div>
+    </header>
+
+    <!-- MAIN -->
+    <div class="flex-1 flex overflow-hidden">
+        
+        <!-- LEFT SIDEBAR (TOOLS) -->
+        <aside class="w-16 glass-panel border-r flex flex-col items-center py-4 gap-2 shrink-0 z-20 overflow-y-auto">
+            <button data-tool="pencil" class="tool-btn active w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Lápis (Traço duro)"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
+            <button data-tool="brush" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Pincel (Suave)"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01"></path></svg></button>
+            <button data-tool="spray" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Spray"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 10l-2 1m0 0l-2-1m2 1v2.5M20 7l-2 1m2-1l-2-1m2 1v2.5M14 4l-2-1-2 1M4 7l2-1M4 7l2 1M4 7v2.5M12 21l-2-1m2 1l2-1m-2 1v-2.5M6 18l-2-1v-2.5M18 18l2-1v-2.5"></path></svg></button>
+            <button data-tool="eraser" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Borracha"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg></button>
+            <button data-tool="fill" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Preenchimento (Flood Fill)"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path></svg></button>
+            <button data-tool="picker" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Conta-Gotas"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v4m0 0l-3-3m3 3l3-3"></path></svg></button>
+            <button data-tool="text" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Texto"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"></path></svg></button>
+            
+            <div class="h-px w-8 bg-cyber-border my-1"></div>
+            
+            <button data-tool="line" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Linha"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 20L20 4"></path></svg></button>
+            <button data-tool="rect" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Retângulo"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16v12H4z"></path></svg></button>
+            <button data-tool="circle" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Círculo"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg></button>
+            <button data-tool="triangle" class="tool-btn w-10 h-10 rounded flex items-center justify-center text-gray-400 hover:text-white" title="Triângulo"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 2L2 22h20L12 2z"></path></svg></button>
+        </aside>
+
+        <!-- CANVAS AREA -->
+        <main class="flex-1 bg-[#111] overflow-auto relative flex items-center justify-center" id="workspace">
+            <div id="canvas-wrapper" class="relative bg-white transition-transform duration-75">
+                <canvas id="main-canvas" class="cursor-crosshair block absolute top-0 left-0 z-10"></canvas>
+                <canvas id="draft-canvas" class="cursor-crosshair block absolute top-0 left-0 z-20 pointer-events-none"></canvas>
+            </div>
+        </main>
+
+        <!-- RIGHT SIDEBAR (PROPERTIES & FILTERS) -->
+        <aside class="w-60 glass-panel border-l flex flex-col p-4 shrink-0 z-20 overflow-y-auto gap-6">
+            <!-- Props -->
+            <div>
+                <h3 class="text-xs font-mono text-gray-500 uppercase tracking-widest mb-3 border-b border-cyber-border pb-1">Propriedades</h3>
+                
+                <div class="flex items-center gap-4 mb-4">
+                    <div class="relative w-12 h-12 rounded shadow-[0_0_10px_rgba(0,0,0,0.5)] border-2 border-white overflow-hidden" title="Cor Primária">
+                        <input type="color" id="color-primary" value="#06b6d4" class="absolute -top-4 -left-4 w-24 h-24 cursor-pointer">
+                    </div>
+                    <div class="flex flex-col">
+                        <span class="text-xs text-gray-400">Tamanho</span>
+                        <span class="text-sm font-mono text-cyber-accent" id="lbl-size">5px</span>
+                    </div>
+                </div>
+                
+                <input type="range" id="stroke-width" min="1" max="100" value="5" class="w-full h-1 bg-cyber-border rounded-lg appearance-none cursor-pointer accent-cyber-accent mb-4">
+                
+                <label class="flex items-center gap-2 text-xs text-gray-400 cursor-pointer">
+                    <input type="checkbox" id="toggle-grid" class="accent-cyber-accent"> Exibir Grade Overlay
+                </label>
+            </div>
+
+            <!-- Transforms -->
+            <div>
+                <h3 class="text-xs font-mono text-gray-500 uppercase tracking-widest mb-3 border-b border-cyber-border pb-1">Geometria</h3>
+                <div class="grid grid-cols-2 gap-2">
+                    <button id="btn-flip-h" class="bg-cyber-border/50 hover:bg-cyber-border p-2 rounded text-xs">Inverter H</button>
+                    <button id="btn-flip-v" class="bg-cyber-border/50 hover:bg-cyber-border p-2 rounded text-xs">Inverter V</button>
+                </div>
+            </div>
+
+            <!-- Filters -->
+            <div>
+                <h3 class="text-xs font-mono text-gray-500 uppercase tracking-widest mb-3 border-b border-cyber-border pb-1">Filtros (Client-Side)</h3>
+                <div class="flex flex-col gap-2">
+                    <button class="filter-btn bg-cyber-border/30 hover:bg-cyber-accent/20 border border-transparent hover:border-cyber-accent text-gray-300 p-2 rounded text-xs text-left transition" data-filter="grayscale">Tons de Cinza</button>
+                    <button class="filter-btn bg-cyber-border/30 hover:bg-cyber-accent/20 border border-transparent hover:border-cyber-accent text-gray-300 p-2 rounded text-xs text-left transition" data-filter="invert">Inverter Cores</button>
+                    <button class="filter-btn bg-cyber-border/30 hover:bg-cyber-accent/20 border border-transparent hover:border-cyber-accent text-gray-300 p-2 rounded text-xs text-left transition" data-filter="sepia">Sépia Clássico</button>
+                    <button class="filter-btn bg-cyber-border/30 hover:bg-cyber-accent/20 border border-transparent hover:border-cyber-accent text-gray-300 p-2 rounded text-xs text-left transition" data-filter="threshold">Limiar (B&W)</button>
+                    <button class="filter-btn bg-cyber-border/30 hover:bg-cyber-accent/20 border border-transparent hover:border-cyber-accent text-gray-300 p-2 rounded text-xs text-left transition" data-filter="pixelate">Pixelar (8-bit)</button>
+                </div>
+            </div>
+        </aside>
+    </div>
+
+    <!-- STATUS BAR -->
+    <footer class="h-8 glass-panel border-t flex items-center justify-between px-4 font-mono text-xs text-gray-400 shrink-0 z-20">
+        <div class="flex items-center gap-4">
+            <span id="status-coord">X: 0, Y: 0</span><span class="w-px h-3 bg-cyber-border"></span>
+            <span id="status-size">1000 x 700 px</span><span class="w-px h-3 bg-cyber-border"></span>
+            <span id="status-zoom">Zoom: 100%</span>
+        </div>
+        <div class="flex items-center gap-4">
+            <span class="flex items-center gap-1"><div class="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_5px_#22c55e]"></div> Engine Ready</span>
+            <span class="w-px h-3 bg-cyber-border"></span>
+            <span id="status-tool" class="text-cyber-accent uppercase">LÁPIS</span>
+        </div>
+    </footer>
+
+    <!-- CORE JAVASCRIPT ENGINE -->
+    <script>
+        /**
+         * GAMA PAINT ENGINE v2.0
+         * Architecture: Singleton Managers, Vanilla JS, Uint8ClampedArray Processing
+         */
+
+        const CONFIG = { DEFAULT_WIDTH: 1000, DEFAULT_HEIGHT: 700, MAX_HISTORY: 20, ZOOM_STEP: 0.1 };
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        const hexToRgba = hex => [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16), 255];
+        const rgbaToHex = (r,g,b) => "#" + [r,g,b].map(x => x.toString(16).padStart(2,'0')).join('');
+
+        // ==========================================
+        // UI & NOTIFICATIONS
+        // ==========================================
+        class UIManager {
+            static showLoader(msg) { document.getElementById('sys-loader-text').innerText = msg; document.getElementById('sys-loader').classList.remove('hidden-sys'); }
+            static hideLoader() { document.getElementById('sys-loader').classList.add('hidden-sys'); }
+            static toast(message, type = 'info') {
+                const container = document.getElementById('toast-container');
+                const toast = document.createElement('div');
+                const colors = { info: 'border-cyber-accent text-cyber-accent', error: 'border-cyber-danger text-cyber-danger', success: 'border-green-400 text-green-400' };
+                toast.className = `glass-panel border-l-4 px-4 py-3 rounded shadow-lg flex items-center gap-3 font-mono text-sm transform transition-all duration-300 translate-x-full opacity-0 ${colors[type]}`;
+                toast.innerHTML = `<span>[SYS]:</span> <span class="text-white">${message}</span>`;
+                container.appendChild(toast);
+                requestAnimationFrame(() => toast.classList.remove('translate-x-full', 'opacity-0'));
+                setTimeout(() => { toast.classList.add('translate-x-full', 'opacity-0'); setTimeout(() => toast.remove(), 300); }, 3000);
+            }
+            static updateStatus({x=null, y=null, w=null, h=null, tool=null, zoom=null}) {
+                if(x!==null) document.getElementById('status-coord').innerText = `X: ${x}, Y: ${y}`;
+                if(w!==null) document.getElementById('status-size').innerText = `${w} x ${h} px`;
+                if(tool!==null) document.getElementById('status-tool').innerText = tool;
+                if(zoom!==null) document.getElementById('status-zoom').innerText = `Zoom: ${Math.round(zoom*100)}%`;
+            }
+        }
+
+        // ==========================================
+        // WEBRTC CAMERA MANAGER
+        // ==========================================
+        class WebcamManager {
+            constructor(engine) {
+                this.engine = engine;
+                this.modal = document.getElementById('webcam-modal');
+                this.video = document.getElementById('webcam-video');
+                this.stream = null;
+                
+                document.getElementById('btn-cam').addEventListener('click', () => this.start());
+                document.getElementById('btn-cam-close').addEventListener('click', () => this.stop());
+                document.getElementById('btn-snap').addEventListener('click', () => this.snap());
+            }
+
+            async start() {
+                try {
+                    this.stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    this.video.srcObject = this.stream;
+                    this.modal.classList.remove('hidden-sys');
+                    UIManager.toast('WebRTC conectado', 'success');
+                } catch(e) {
+                    UIManager.toast('Erro ao acessar webcam', 'error');
+                }
+            }
+
+            stop() {
+                if(this.stream) this.stream.getTracks().forEach(t => t.stop());
+                this.modal.classList.add('hidden-sys');
+            }
+
+            snap() {
+                if(!this.stream) return;
+                const canvas = document.createElement('canvas');
+                canvas.width = this.video.videoWidth;
+                canvas.height = this.video.videoHeight;
+                const ctx = canvas.getContext('2d');
+                // Flip matrix to correct mirror effect
+                ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
+                ctx.drawImage(this.video, 0, 0);
+                
+                this.engine.init(canvas.width, canvas.height);
+                this.engine.ctx.drawImage(canvas, 0, 0);
+                this.engine.history.saveState();
+                
+                this.stop();
+                UIManager.toast('Matriz capturada', 'success');
+            }
+        }
+
+        // ==========================================
+        // HISTORY MANAGER
+        // ==========================================
+        class HistoryManager {
+            constructor(engine) {
+                this.engine = engine; this.stack = []; this.pointer = -1;
+                this.btnUndo = document.getElementById('btn-undo'); this.btnRedo = document.getElementById('btn-redo');
+            }
+            saveState() {
+                if(this.pointer < this.stack.length - 1) this.stack = this.stack.slice(0, this.pointer + 1);
+                this.stack.push({ w: this.engine.canvas.width, h: this.engine.canvas.height, data: this.engine.ctx.getImageData(0, 0, this.engine.canvas.width, this.engine.canvas.height) });
+                if(this.stack.length > CONFIG.MAX_HISTORY) this.stack.shift(); else this.pointer++;
+                this.updateButtons();
+            }
+            restore(index) {
+                const state = this.stack[index];
+                if(this.engine.canvas.width !== state.w || this.engine.canvas.height !== state.h) this.engine.init(state.w, state.h, false);
+                this.engine.ctx.putImageData(state.data, 0, 0);
+            }
+            undo() { if(this.pointer > 0) { this.pointer--; this.restore(this.pointer); this.updateButtons(); } else if(this.pointer === 0) { this.pointer--; this.engine.clear(false); this.updateButtons(); } }
+            redo() { if(this.pointer < this.stack.length - 1) { this.pointer++; this.restore(this.pointer); this.updateButtons(); } }
+            updateButtons() { this.btnUndo.disabled = this.pointer < 0; this.btnRedo.disabled = this.pointer >= this.stack.length - 1; }
+            reset() { this.stack = []; this.pointer = -1; this.updateButtons(); }
+        }
+
+        // ==========================================
+        // ADVANCED ALGORITHMS (Filters & FloodFill)
+        // ==========================================
+        class Algorithms {
+            static async processImage(ctx, w, h, filterType) {
+                UIManager.showLoader(`Aplicando ${filterType.toUpperCase()}...`);
+                await sleep(50); // Yield UI
+                
+                return new Promise(resolve => {
+                    setTimeout(() => {
+                        const imgData = ctx.getImageData(0,0,w,h);
+                        const d = imgData.data;
+                        
+                        if(filterType === 'pixelate') {
+                            const size = 10;
+                            for(let y=0; y<h; y+=size) {
+                                for(let x=0; x<w; x+=size) {
+                                    let idx = (y*w + x)*4;
+                                    let r=d[idx], g=d[idx+1], b=d[idx+2];
+                                    for(let py=0; py<size && y+py<h; py++) {
+                                        for(let px=0; px<size && x+px<w; px++) {
+                                            let pidx = ((y+py)*w + (x+px))*4;
+                                            d[pidx]=r; d[pidx+1]=g; d[pidx+2]=b;
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            for(let i=0; i<d.length; i+=4) {
+                                let r=d[i], g=d[i+1], b=d[i+2];
+                                if(filterType === 'grayscale') { let avg = 0.3*r + 0.59*g + 0.11*b; d[i]=d[i+1]=d[i+2]=avg; }
+                                else if(filterType === 'invert') { d[i]=255-r; d[i+1]=255-g; d[i+2]=255-b; }
+                                else if(filterType === 'threshold') { let c = (0.3*r + 0.59*g + 0.11*b)>127?255:0; d[i]=d[i+1]=d[i+2]=c; }
+                                else if(filterType === 'sepia') {
+                                    d[i] = Math.min(255, (r*0.393)+(g*0.769)+(b*0.189));
+                                    d[i+1] = Math.min(255, (r*0.349)+(g*0.686)+(b*0.168));
+                                    d[i+2] = Math.min(255, (r*0.272)+(g*0.534)+(b*0.131));
+                                }
+                            }
+                        }
+                        ctx.putImageData(imgData,0,0);
+                        UIManager.hideLoader(); resolve();
+                    }, 10);
+                });
+            }
+
+            static async floodFill(ctx, startX, startY, w, h, hex) {
+                UIManager.showLoader('Processando Flood Fill...');
+                await sleep(50);
+                return new Promise(resolve => {
+                    setTimeout(() => {
+                        const img = ctx.getImageData(0,0,w,h), d = img.data;
+                        const t = (startY*w + startX)*4;
+                        const tr=d[t], tg=d[t+1], tb=d[t+2], ta=d[t+3];
+                        const f = hexToRgba(hex);
+                        if(tr===f[0]&&tg===f[1]&&tb===f[2]&&ta===f[3]) { UIManager.hideLoader(); return resolve(); }
+                        
+                        const match = i => d[i]===tr && d[i+1]===tg && d[i+2]===tb && d[i+3]===ta;
+                        const set = i => { d[i]=f[0]; d[i+1]=f[1]; d[i+2]=f[2]; d[i+3]=f[3]; };
+                        
+                        const stack = [startX, startY];
+                        while(stack.length) {
+                            let y=stack.pop(), x=stack.pop(), i=(y*w+x)*4;
+                            while(x>=0 && match(i)) { x--; i-=4; }
+                            x++; i+=4;
+                            let spanA=false, spanB=false;
+                            while(x<w && match(i)) {
+                                set(i);
+                                if(y>0) { let a=i-(w*4); if(match(a)){ if(!spanA){ stack.push(x, y-1); spanA=true; } } else spanA=false; }
+                                if(y<h-1) { let b=i+(w*4); if(match(b)){ if(!spanB){ stack.push(x, y+1); spanB=true; } } else spanB=false; }
+                                x++; i+=4;
+                            }
+                        }
+                        ctx.putImageData(img,0,0);
+                        UIManager.hideLoader(); resolve();
+                    }, 10);
+                });
+            }
+        }
+
+        // ==========================================
+        // CANVAS ENGINE
+        // ==========================================
+        class CanvasEngine {
+            constructor() {
+                this.wrapper = document.getElementById('canvas-wrapper');
+                this.canvas = document.getElementById('main-canvas');
+                this.draft = document.getElementById('draft-canvas');
+                this.workspace = document.getElementById('workspace');
+                
+                this.ctx = this.canvas.getContext('2d', {willReadFrequently:true});
+                this.dctx = this.draft.getContext('2d');
+                
+                this.state = { drawing: false, tool: 'pencil', x:0, y:0, zoom: 1 };
+                this.history = new HistoryManager(this);
+                this.sprayId = null;
+                
+                this.init(CONFIG.DEFAULT_WIDTH, CONFIG.DEFAULT_HEIGHT);
+                this.bindEvents();
+            }
+
+            init(w, h, resetHistory=true) {
+                this.canvas.width = this.draft.width = w;
+                this.canvas.height = this.draft.height = h;
+                this.wrapper.style.width = `${w}px`;
+                this.wrapper.style.height = `${h}px`;
+                
+                this.ctx.fillStyle = '#ffffff'; this.ctx.fillRect(0,0,w,h);
+                if(resetHistory) { this.history.reset(); this.history.saveState(); }
+                
+                UIManager.updateStatus({w, h, zoom: this.state.zoom});
+                this.setZoom(this.state.zoom); // apply transform
+            }
+
+            clear(save=true) { this.ctx.fillStyle = '#ffffff'; this.ctx.fillRect(0,0,this.canvas.width,this.canvas.height); if(save) this.history.saveState(); UIManager.toast('Canvas Limpo'); }
+            
+            setZoom(level) {
+                this.state.zoom = Math.max(0.1, Math.min(level, 5));
+                this.wrapper.style.transform = `scale(${this.state.zoom})`;
+                UIManager.updateStatus({zoom: this.state.zoom});
+            }
+
+            getCoords(e) {
+                const r = this.canvas.getBoundingClientRect();
+                return { x: Math.floor((e.clientX - r.left) / this.state.zoom), y: Math.floor((e.clientY - r.top) / this.state.zoom) };
+            }
+
+            setupCtx(c) {
+                c.lineWidth = document.getElementById('stroke-width').value;
+                c.lineCap = c.lineJoin = 'round';
+                if(this.state.tool === 'eraser') { c.strokeStyle = c.fillStyle = '#ffffff'; }
+                else { const col = document.getElementById('color-primary').value; c.strokeStyle = c.fillStyle = col; }
+                
+                if(this.state.tool === 'brush') { c.shadowBlur = c.lineWidth; c.shadowColor = c.strokeStyle; } 
+                else { c.shadowBlur = 0; }
+            }
+
+            bindEvents() {
+                this.wrapper.addEventListener('mousedown', e => this.startDraw(e));
+                window.addEventListener('mousemove', e => this.moveDraw(e));
+                window.addEventListener('mouseup', () => this.endDraw());
+                
+                this.wrapper.addEventListener('mousemove', e => {
+                    const c = this.getCoords(e);
+                    UIManager.updateStatus({x: c.x, y: c.y});
+                });
+
+                // Zoom with Wheel + Ctrl
+                this.workspace.addEventListener('wheel', e => {
+                    if(e.ctrlKey || e.metaKey) {
+                        e.preventDefault();
+                        this.setZoom(this.state.zoom + (e.deltaY < 0 ? CONFIG.ZOOM_STEP : -CONFIG.ZOOM_STEP));
+                    }
+                }, {passive: false});
+            }
+
+            async startDraw(e) {
+                if(e.button !== 0) return;
+                const c = this.getCoords(e);
+                this.state.x = c.x; this.state.y = c.y; this.state.drawing = true;
+                
+                this.setupCtx(this.ctx); this.setupCtx(this.dctx);
+
+                if(this.state.tool === 'fill') {
+                    this.state.drawing = false;
+                    await Algorithms.floodFill(this.ctx, c.x, c.y, this.canvas.width, this.canvas.height, document.getElementById('color-primary').value);
+                    this.history.saveState(); return;
+                }
+                if(this.state.tool === 'picker') {
+                    this.state.drawing = false;
+                    const d = this.ctx.getImageData(c.x, c.y, 1, 1).data;
+                    document.getElementById('color-primary').value = rgbaToHex(d[0], d[1], d[2]);
+                    UIManager.toast('Cor copiada!', 'info'); return;
+                }
+                if(this.state.tool === 'text') {
+                    this.state.drawing = false;
+                    const t = prompt('Digite o texto:');
+                    if(t) {
+                        this.ctx.font = `${document.getElementById('stroke-width').value * 5}px sans-serif`;
+                        this.ctx.fillText(t, c.x, c.y);
+                        this.history.saveState();
+                    }
+                    return;
+                }
+
+                if(this.state.tool === 'spray') {
+                    this.sprayId = requestAnimationFrame(() => this.spray());
+                    return;
+                }
+
+                if(['pencil', 'eraser', 'brush'].includes(this.state.tool)) {
+                    this.ctx.beginPath(); this.ctx.moveTo(c.x, c.y); this.ctx.lineTo(c.x, c.y); this.ctx.stroke();
+                }
+            }
+
+            spray() {
+                if(!this.state.drawing) return;
+                const density = 20, r = this.ctx.lineWidth * 2;
+                for(let i=0; i<density; i++) {
+                    const ang = Math.random() * Math.PI * 2, rad = Math.random() * r;
+                    this.ctx.fillRect(this.state.x + Math.cos(ang)*rad, this.state.y + Math.sin(ang)*rad, 1, 1);
+                }
+                this.sprayId = requestAnimationFrame(() => this.spray());
+            }
+
+            moveDraw(e) {
+                if(!this.state.drawing) return;
+                const c = this.getCoords(e);
+                
+                if(this.state.tool === 'spray') { this.state.x = c.x; this.state.y = c.y; return; }
+
+                if(['pencil', 'eraser', 'brush'].includes(this.state.tool)) {
+                    this.ctx.lineTo(c.x, c.y); this.ctx.stroke();
+                } else {
+                    this.dctx.clearRect(0,0,this.draft.width,this.draft.height);
+                    this.dctx.beginPath();
+                    const w = c.x - this.state.x, h = c.y - this.state.y;
+                    
+                    if(this.state.tool === 'line') { this.dctx.moveTo(this.state.x, this.state.y); this.dctx.lineTo(c.x, c.y); }
+                    else if(this.state.tool === 'rect') { this.dctx.rect(this.state.x, this.state.y, w, h); }
+                    else if(this.state.tool === 'circle') { this.dctx.arc(this.state.x, this.state.y, Math.sqrt(w*w+h*h), 0, Math.PI*2); }
+                    else if(this.state.tool === 'triangle') {
+                        this.dctx.moveTo(this.state.x + w/2, this.state.y);
+                        this.dctx.lineTo(this.state.x, c.y); this.dctx.lineTo(c.x, c.y); this.dctx.closePath();
+                    }
+                    this.dctx.stroke();
+                }
+            }
+
+            endDraw() {
+                if(!this.state.drawing) return;
+                this.state.drawing = false;
+                if(this.sprayId) cancelAnimationFrame(this.sprayId);
+
+                if(['pencil', 'eraser', 'brush'].includes(this.state.tool)) this.ctx.closePath();
+                else if(!['spray','text','fill','picker'].includes(this.state.tool)) {
+                    this.ctx.drawImage(this.draft, 0, 0);
+                    this.dctx.clearRect(0,0,this.draft.width,this.draft.height);
+                }
+                this.ctx.shadowBlur = 0; // reset
+                this.history.saveState();
+            }
+
+            transform(type) {
+                const temp = document.createElement('canvas');
+                temp.width = this.canvas.width; temp.height = this.canvas.height;
+                const tc = temp.getContext('2d');
+                if(type === 'h') { tc.translate(temp.width, 0); tc.scale(-1, 1); }
+                else if(type === 'v') { tc.translate(0, temp.height); tc.scale(1, -1); }
+                tc.drawImage(this.canvas, 0, 0);
+                this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
+                this.ctx.drawImage(temp, 0, 0);
+                this.history.saveState();
+            }
+        }
+
+        // ==========================================
+        // APP ORCHESTRATOR
+        // ==========================================
+        class App {
+            constructor() {
+                this.engine = new CanvasEngine();
+                this.webcam = new WebcamManager(this.engine);
+                this.bindUI();
+                UIManager.toast('GAMA PAINT v2 Pronto', 'success');
+            }
+
+            bindUI() {
+                // Tools
+                document.querySelectorAll('.tool-btn').forEach(b => {
+                    b.addEventListener('click', e => {
+                        document.querySelectorAll('.tool-btn').forEach(t=>t.classList.remove('active'));
+                        e.currentTarget.classList.add('active');
+                        this.engine.state.tool = e.currentTarget.dataset.tool;
+                        UIManager.updateStatus({tool: this.engine.state.tool});
+                    });
+                });
+
+                // File IO
+                document.getElementById('btn-new').addEventListener('click', () => {
+                    const w = prompt('Largura:', CONFIG.DEFAULT_WIDTH), h = prompt('Altura:', CONFIG.DEFAULT_HEIGHT);
+                    if(w && h) this.engine.init(parseInt(w), parseInt(h));
+                });
+                
+                const fin = document.getElementById('file-input');
+                document.getElementById('btn-open').addEventListener('click', () => fin.click());
+                fin.addEventListener('change', e => {
+                    if(e.target.files[0]) {
+                        const img = new Image(), r = new FileReader();
+                        r.onload = ev => {
+                            img.onload = () => { this.engine.init(img.width, img.height); this.engine.ctx.drawImage(img,0,0); this.engine.history.saveState(); };
+                            img.src = ev.target.result;
+                        }; r.readAsDataURL(e.target.files[0]);
+                    }
+                });
+
+                document.getElementById('btn-save').addEventListener('click', () => {
+                    const a = document.createElement('a'); a.href = this.engine.canvas.toDataURL('image/png');
+                    a.download = `gamapaint_${Date.now()}.png`; a.click();
+                });
+
+                // History & Global
+                document.getElementById('btn-clear').addEventListener('click', () => { if(confirm('Apagar tudo?')) this.engine.clear(); });
+                document.getElementById('btn-undo').addEventListener('click', () => this.engine.history.undo());
+                document.getElementById('btn-redo').addEventListener('click', () => this.engine.history.redo());
+
+                // Props
+                const sw = document.getElementById('stroke-width');
+                sw.addEventListener('input', e => document.getElementById('lbl-size').innerText = `${e.target.value}px`);
+                
+                document.getElementById('toggle-grid').addEventListener('change', e => {
+                    e.target.checked ? this.engine.wrapper.classList.add('grid-overlay') : this.engine.wrapper.classList.remove('grid-overlay');
+                });
+
+                // Transforms & Filters
+                document.getElementById('btn-flip-h').addEventListener('click', () => this.engine.transform('h'));
+                document.getElementById('btn-flip-v').addEventListener('click', () => this.engine.transform('v'));
+                
+                document.querySelectorAll('.filter-btn').forEach(b => {
+                    b.addEventListener('click', async e => {
+                        await Algorithms.processImage(this.engine.ctx, this.engine.canvas.width, this.engine.canvas.height, e.target.dataset.filter);
+                        this.engine.history.saveState();
+                    });
+                });
+
+                // Hotkeys
+                window.addEventListener('keydown', e => {
+                    if(e.ctrlKey || e.metaKey) {
+                        if(e.key === 'z') { e.preventDefault(); this.engine.history.undo(); }
+                        if(e.key === 'y') { e.preventDefault(); this.engine.history.redo(); }
+                        if(e.key === 's') { e.preventDefault(); document.getElementById('btn-save').click(); }
+                    }
+                    if(e.key === '+' || e.key === '=') { this.engine.setZoom(this.engine.state.zoom + 0.1); }
+                    if(e.key === '-') { this.engine.setZoom(this.engine.state.zoom - 0.1); }
+                });
+            }
+        }
+
+        window.onload = () => window.app = new App();
+    </script>
+</body>
+</html>
